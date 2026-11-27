@@ -410,8 +410,7 @@ h1, h2, p { margin-top: 0; }
 .profile-avatar-upload input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .signup-avatar-editor { display: flex; align-items: center; gap: 12px; }
 .signup-avatar-editor > img { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; }
-.otp-input { text-align: center; letter-spacing: 10px; font-size: 16px !important; }
-.otp-resend-button { border: 0; background: transparent; color: #526e53; font-size: 10px; font-weight: 800; text-decoration: underline; }
+.auth-secondary-button { border: 0; background: transparent; color: #526e53; font-size: 10px; font-weight: 800; text-decoration: underline; }
 .signin-mark { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 13px 13px 13px 4px; background: #e7eee3; color: #557655; margin: 0 0 16px; }
 .signin-modal h2, .management-modal h2 { font: 700 22px "Manrope", sans-serif; letter-spacing: -.7px; margin: 0; }
 .signin-subtitle, .management-subtitle { color: #858c81; font-size: 10px; margin: 6px 0 18px; }

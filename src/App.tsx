@@ -1,5 +1,18 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import type { User } from "@supabase/supabase-js";
+import {
+  createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  getIdTokenResult,
+  onAuthStateChanged,
+  reload,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  updateProfile,
+  type User,
+} from "firebase/auth";
+import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -28,7 +41,7 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { adminEmail, supabase } from "./supabase";
+import { adminEmail, firebaseAuth, firebaseStorage } from "./firebase";
 
 type AppItem = {
   id: string;
@@ -67,11 +80,11 @@ const roleLabels: Record<AccountRole, string> = {
   publisher: "Publisher",
 };
 
-function getAccountRole(user: User): AccountRole {
-  const role = user.app_metadata.role;
+function getAccountRole(user: User, claims: Record<string, unknown>): AccountRole {
+  const role = claims.role;
   if (
     role === "admin" &&
-    user.email_confirmed_at &&
+    user.emailVerified &&
     user.email?.toLowerCase() === adminEmail
   ) {
     return "admin";
@@ -80,13 +93,11 @@ function getAccountRole(user: User): AccountRole {
 }
 
 function getUserName(user: User): string {
-  const name = user.user_metadata.full_name ?? user.user_metadata.name;
-  return typeof name === "string" ? name.trim() : "";
+  return user.displayName?.trim() ?? "";
 }
 
 function getUserAvatar(user: User): string {
-  const avatar = user.user_metadata.avatar_url ?? user.user_metadata.picture;
-  return typeof avatar === "string" ? avatar.trim() : "";
+  return user.photoURL?.trim() ?? "";
 }
 
 const categories = ["For you", "Apps", "Games", "Productivity", "Lifestyle", "Education"];
@@ -117,8 +128,7 @@ function App() {
   const [authConfirmPassword, setAuthConfirmPassword] = useState("");
   const [authAvatarFile, setAuthAvatarFile] = useState<File | null>(null);
   const [authAvatarPreview, setAuthAvatarPreview] = useState("");
-  const [authOtp, setAuthOtp] = useState("");
-  const [authOtpPending, setAuthOtpPending] = useState(false);
+  const [authVerificationPending, setAuthVerificationPending] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [authNotice, setAuthNotice] = useState("");
   const [authStatusError, setAuthStatusError] = useState("");
@@ -138,49 +148,68 @@ function App() {
   const [managementMessage, setManagementMessage] = useState("");
 
   useEffect(() => {
-    if (!supabase) return;
+    if (!firebaseAuth) return;
 
     let active = true;
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const unsubscribe = onAuthStateChanged(firebaseAuth, async (user) => {
       if (!active) return;
-      const user = session?.user;
-      if (user?.email) {
-        const name = getUserName(user);
-        const avatarUrl = getUserAvatar(user);
-        setCurrentUser({ id: user.id, email: user.email, name, avatarUrl, role: getAccountRole(user) });
-        setSignInOpen(false);
-      } else {
-        setCurrentUser(null);
-        setAccountOpen(false);
+      try {
+        const email = user?.email;
+        if (user && email) {
+          if (!user.emailVerified) {
+            setCurrentUser(null);
+            setAuthEmail(email);
+            setAuthVerificationPending(true);
+            return;
+          }
+          const { claims } = await getIdTokenResult(user);
+          if (!active) return;
+          setCurrentUser({
+            id: user.uid,
+            email,
+            name: getUserName(user),
+            avatarUrl: getUserAvatar(user),
+            role: getAccountRole(user, claims),
+          });
+          setSignInOpen(false);
+          setAuthVerificationPending(false);
+        } else {
+          setCurrentUser(null);
+          setAccountOpen(false);
+          setAuthVerificationPending(false);
+        }
+        setAuthStatusError("");
+      } catch (error: unknown) {
+        if (active) {
+          setAuthStatusError(error instanceof Error ? `Unable to restore your sign-in: ${error.message}` : "Unable to restore your sign-in.");
+        }
       }
-      setAuthStatusError("");
-    });
-
-    void supabase.auth.getSession().then(({ data, error }) => {
-      if (!active) return;
-      if (error) {
-        setAuthStatusError(`Unable to restore your sign-in: ${error.message}`);
-        return;
-      }
-      const user = data.session?.user;
-      if (user?.email) {
-        const name = getUserName(user);
-        const avatarUrl = getUserAvatar(user);
-        setCurrentUser({ id: user.id, email: user.email, name, avatarUrl, role: getAccountRole(user) });
-        setSignInOpen(false);
-      } else {
-        setCurrentUser(null);
-      }
-    }).catch((error: unknown) => {
-      if (!active) return;
-      setAuthStatusError(error instanceof Error ? error.message : "Unable to restore your sign-in.");
     });
 
     return () => {
       active = false;
-      subscription.unsubscribe();
+      unsubscribe();
     };
   }, []);
+
+  async function setSignedInUser(user: User) {
+    const email = user.email;
+    if (!email || !user.emailVerified) {
+      setCurrentUser(null);
+      return;
+    }
+    const { claims } = await getIdTokenResult(user);
+    setCurrentUser({
+      id: user.uid,
+      email,
+      name: getUserName(user),
+      avatarUrl: getUserAvatar(user),
+      role: getAccountRole(user, claims),
+    });
+    setAuthVerificationPending(false);
+    setSignInOpen(false);
+    setAuthStatusError("");
+  }
 
   const ownedApps = currentUser ? purchasesByUser[currentUser.email] ?? [] : [];
 
@@ -253,8 +282,8 @@ function App() {
 
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!supabase) {
-      setLoginError("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then restart the app.");
+    if (!firebaseAuth) {
+      setLoginError("Firebase is not configured. Add the Firebase web app settings to .env.local, then restart the app.");
       return;
     }
 
@@ -284,42 +313,31 @@ function App() {
     setAuthNotice("");
     try {
       if (authMode === "signin") {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: authEmail.trim(),
-          password: authPassword,
-        });
-        if (error) {
-          setLoginError(error.message);
+        const { user } = await signInWithEmailAndPassword(firebaseAuth, authEmail.trim(), authPassword);
+        if (!user.emailVerified) {
+          setAuthVerificationPending(true);
+          setAuthEmail(user.email ?? authEmail.trim());
+          setAuthNotice("Verify your email using the link we sent before signing in.");
         } else {
-          setSignInOpen(false);
+          await setSignedInUser(user);
         }
         return;
       }
 
-      const { data, error } = await supabase.auth.signUp({
-        email: authEmail.trim(),
-        password: authPassword,
-        options: { data: { full_name: authName.trim() } },
-      });
-      if (error) {
-        setLoginError(error.message);
-        return;
-      }
-
-      if (!data.session || !data.user) {
-        setAuthOtpPending(true);
-        setAuthNotice(`We sent a 6-digit verification code to ${authEmail.trim()}.`);
-        setAuthOtp("");
-        setAuthPassword("");
-        setAuthConfirmPassword("");
-        return;
-      }
-
+      const { user } = await createUserWithEmailAndPassword(firebaseAuth, authEmail.trim(), authPassword);
+      await updateProfile(user, { displayName: authName.trim() });
       if (authAvatarFile) {
-        await uploadAuthAvatar(data.user.id);
+        try {
+          await uploadAuthAvatar(user, authAvatarFile);
+        } catch (error: unknown) {
+          setLoginError(`Your account was created, but the photo upload failed: ${error instanceof Error ? error.message : "Unknown upload error."}`);
+        }
       }
-      setAuthNotice("Account created successfully.");
-      setSignInOpen(false);
+      await sendEmailVerification(user);
+      setAuthVerificationPending(true);
+      setAuthNotice(`We sent a verification link to ${authEmail.trim()}.`);
+      setAuthPassword("");
+      setAuthConfirmPassword("");
     } catch (error: unknown) {
       setLoginError(error instanceof Error ? error.message : "Unable to authenticate.");
     } finally {
@@ -327,78 +345,62 @@ function App() {
     }
   }
 
-  async function uploadAuthAvatar(userId: string) {
-    if (!supabase || !authAvatarFile) return;
-    const extension = authAvatarFile.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
-    const path = `${userId}/avatar-${Date.now()}.${extension}`;
-    const { error: uploadError } = await supabase.storage
-      .from("avatars")
-      .upload(path, authAvatarFile, { cacheControl: "3600", upsert: true });
-    if (uploadError) {
-      setLoginError(`Your account was created, but the photo upload failed: ${uploadError.message}`);
-      return;
-    }
-    const avatarUrl = supabase.storage.from("avatars").getPublicUrl(path).data.publicUrl;
-    await supabase.auth.updateUser({
-      data: { full_name: authName.trim(), avatar_url: avatarUrl },
-    });
+  async function uploadAuthAvatar(user: User, file: File): Promise<string> {
+    if (!firebaseStorage) throw new Error("Firebase Storage is not configured.");
+    const extension = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+    const avatarRef = ref(firebaseStorage, `avatars/${user.uid}/avatar-${Date.now()}.${extension}`);
+    const result = await uploadBytes(avatarRef, file, { contentType: file.type });
+    const avatarUrl = await getDownloadURL(result.ref);
+    await updateProfile(user, { photoURL: avatarUrl });
+    return avatarUrl;
   }
 
-  async function verifyAuthOtp(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!supabase) return;
-    if (!/^\d{6}$/.test(authOtp)) {
-      setLoginError("Enter the 6-digit code from your email.");
+  async function checkEmailVerification() {
+    const user = firebaseAuth?.currentUser;
+    if (!user) {
+      setLoginError("Sign in again to check your email verification.");
       return;
     }
-
     setAuthBusy(true);
     setLoginError("");
     setAuthNotice("");
     try {
-      const { data, error } = await supabase.auth.verifyOtp({
-        email: authEmail.trim(),
-        token: authOtp,
-        type: "email",
-      });
-      if (error) {
-        setLoginError(error.message);
+      await reload(user);
+      if (!user.emailVerified) {
+        setAuthNotice("Your email is not verified yet. Open the link in your inbox, then try again.");
         return;
       }
-      if (data.user) {
-        await uploadAuthAvatar(data.user.id);
-      }
-      setAuthOtpPending(false);
-      setAuthOtp("");
-      setSignInOpen(false);
+      await user.getIdToken(true);
+      await setSignedInUser(user);
     } catch (error: unknown) {
-      setLoginError(error instanceof Error ? error.message : "Unable to verify the code.");
+      setLoginError(error instanceof Error ? error.message : "Unable to check email verification.");
     } finally {
       setAuthBusy(false);
     }
   }
 
-  async function resendAuthOtp() {
-    if (!supabase) return;
+  async function resendVerificationEmail() {
+    const user = firebaseAuth?.currentUser;
+    if (!user) {
+      setLoginError("Sign in again to resend the verification email.");
+      return;
+    }
     setAuthBusy(true);
     setLoginError("");
     setAuthNotice("");
     try {
-      const { error } = await supabase.auth.resend({
-        type: "signup",
-        email: authEmail.trim(),
-      });
-      setAuthNotice(error ? error.message : "A new verification code has been sent.");
+      await sendEmailVerification(user);
+      setAuthNotice(`A verification link has been sent to ${user.email}.`);
     } catch (error: unknown) {
-      setLoginError(error instanceof Error ? error.message : "Unable to resend the code.");
+      setLoginError(error instanceof Error ? error.message : "Unable to resend the verification email.");
     } finally {
       setAuthBusy(false);
     }
   }
 
   async function signInWithGoogle() {
-    if (!supabase) {
-      setLoginError("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then restart the app.");
+    if (!firebaseAuth) {
+      setLoginError("Firebase is not configured. Add the Firebase web app settings to .env.local, then restart the app.");
       return;
     }
 
@@ -406,11 +408,8 @@ function App() {
     setLoginError("");
     setAuthNotice("");
     try {
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: { redirectTo: window.location.origin },
-      });
-      if (error) setLoginError(error.message);
+      const { user } = await signInWithPopup(firebaseAuth, new GoogleAuthProvider());
+      await setSignedInUser(user);
     } catch (error: unknown) {
       setLoginError(error instanceof Error ? error.message : "Unable to sign in with Google.");
     } finally {
@@ -425,8 +424,8 @@ function App() {
       setProfileError("Enter your name to continue.");
       return;
     }
-    if (!supabase) {
-      setProfileError("Supabase is not configured. Please restart the app after configuring it.");
+    if (!firebaseAuth?.currentUser) {
+      setProfileError("Firebase is not configured. Please restart the app after configuring it.");
       return;
     }
 
@@ -445,27 +444,13 @@ function App() {
           return;
         }
 
-        const extension = profileAvatarFile.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
-        const path = `${currentUser.id}/avatar-${Date.now()}.${extension}`;
-        const { error: uploadError } = await supabase.storage
-          .from("avatars")
-          .upload(path, profileAvatarFile, { cacheControl: "3600", upsert: true });
-        if (uploadError) {
-          setProfileError(`Unable to upload your profile image: ${uploadError.message}`);
-          return;
-        }
-        avatarUrl = supabase.storage.from("avatars").getPublicUrl(path).data.publicUrl;
+        avatarUrl = await uploadAuthAvatar(firebaseAuth.currentUser, profileAvatarFile);
       }
 
-      const { data, error } = await supabase.auth.updateUser({
-        data: { full_name: name, avatar_url: avatarUrl },
-      });
-      if (error) {
-        setProfileError(`Unable to save your profile: ${error.message}`);
-        return;
-      }
-      const savedName = getUserName(data.user) || name;
-      const savedAvatarUrl = getUserAvatar(data.user) || avatarUrl;
+      const user = firebaseAuth.currentUser;
+      await updateProfile(user, { displayName: name, photoURL: avatarUrl });
+      const savedName = getUserName(user) || name;
+      const savedAvatarUrl = getUserAvatar(user) || avatarUrl;
       setCurrentUser({ ...currentUser, name: savedName, avatarUrl: savedAvatarUrl });
       setProfileAvatarUrl(savedAvatarUrl);
       setProfileAvatarFile(null);
@@ -479,19 +464,14 @@ function App() {
   }
 
   async function signOut() {
-    if (!supabase) {
-      setLoginError("Supabase is not configured; unable to sign out.");
+    if (!firebaseAuth) {
+      setLoginError("Firebase is not configured; unable to sign out.");
       setSignInOpen(true);
       return;
     }
 
     try {
-      const { error } = await supabase.auth.signOut();
-      if (error) {
-        setLoginError(`Unable to sign out: ${error.message}`);
-        setSignInOpen(true);
-        return;
-      }
+      await firebaseSignOut(firebaseAuth);
     } catch (error: unknown) {
       setLoginError(error instanceof Error ? error.message : "Unable to sign out.");
       setSignInOpen(true);
@@ -502,6 +482,19 @@ function App() {
     setAccountOpen(false);
     setManagementOpen(false);
     setLibraryOpen(false);
+  }
+
+  async function useAnotherAccount() {
+    try {
+      if (firebaseAuth) await firebaseSignOut(firebaseAuth);
+    } catch (error: unknown) {
+      setLoginError(error instanceof Error ? `Unable to sign out: ${error.message}` : "Unable to sign out.");
+      return;
+    }
+    setAuthVerificationPending(false);
+    setAuthMode("signin");
+    setLoginError("");
+    setAuthNotice("");
   }
 
   function submitApp(event: FormEvent<HTMLFormElement>) {
@@ -879,31 +872,31 @@ function App() {
             <button className="modal-close" onClick={() => setSignInOpen(false)} aria-label="Close"><X size={19} /></button>
             <div className="signin-mark"><UserRound size={20} /></div>
             <p className="checkout-eyebrow">WELCOME TO ORBIT</p>
-            {authOtpPending ? (
+            {authVerificationPending ? (
               <>
                 <h2 id="signin-title">Verify your email.</h2>
-                <p className="signin-subtitle">Enter the 6-digit code sent to {authEmail.trim()}.</p>
+                <p className="signin-subtitle">Open the verification link sent to {authEmail.trim()} to activate your account.</p>
               </>
             ) : (
               <>
                 <h2 id="signin-title">{authMode === "signin" ? "Welcome back." : "Let’s start the journey."}</h2>
                 <p className="signin-subtitle">{authMode === "signin" ? "Sign in to continue your Orbit experience." : "Create your account and begin exploring."}</p>
                 <div className="auth-mode-switch" role="tablist" aria-label="Account access">
-                  <button type="button" role="tab" aria-selected={authMode === "signin"} className={authMode === "signin" ? "active" : ""} onClick={() => { setAuthMode("signin"); setAuthOtpPending(false); setLoginError(""); setAuthNotice(""); setAuthConfirmPassword(""); }}>Sign in</button>
-                  <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => { setAuthMode("signup"); setAuthOtpPending(false); setLoginError(""); setAuthNotice(""); }}>Sign up</button>
+                  <button type="button" role="tab" aria-selected={authMode === "signin"} className={authMode === "signin" ? "active" : ""} onClick={() => { setAuthMode("signin"); setAuthVerificationPending(false); setLoginError(""); setAuthNotice(""); setAuthConfirmPassword(""); }}>Sign in</button>
+                  <button type="button" role="tab" aria-selected={authMode === "signup"} className={authMode === "signup" ? "active" : ""} onClick={() => { setAuthMode("signup"); setAuthVerificationPending(false); setLoginError(""); setAuthNotice(""); }}>Sign up</button>
                 </div>
               </>
             )}
             {loginError && <p className="login-error" role="alert">{loginError}</p>}
             {authNotice && <p className="auth-notice" role="status">{authNotice}</p>}
-            {authOtpPending ? (
-              <form className="auth-form" onSubmit={(event) => { void verifyAuthOtp(event); }}>
-                <label>Verification code<input className="otp-input" type="text" inputMode="numeric" autoComplete="one-time-code" value={authOtp} onChange={(event) => setAuthOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} maxLength={6} required /></label>
-                <button className="pay-button google-signin-button" type="submit" disabled={authBusy}>
-                  {authBusy ? "Please wait…" : "Verify and continue"} <ArrowRight size={16} />
+            {authVerificationPending ? (
+              <div className="auth-form">
+                <button className="pay-button google-signin-button" type="button" onClick={() => { void checkEmailVerification(); }} disabled={authBusy}>
+                  {authBusy ? "Please wait…" : "I've verified my email"} <ArrowRight size={16} />
                 </button>
-                <button className="otp-resend-button" type="button" onClick={() => { void resendAuthOtp(); }} disabled={authBusy}>Resend code</button>
-              </form>
+                <button className="auth-secondary-button" type="button" onClick={() => { void resendVerificationEmail(); }} disabled={authBusy}>Resend verification email</button>
+                <button className="auth-secondary-button" type="button" onClick={() => { void useAnotherAccount(); }} disabled={authBusy}>Use another account</button>
+              </div>
             ) : (
               <>
                 {authMode === "signin" && (
@@ -947,7 +940,7 @@ function App() {
                     {authBusy ? "Please wait…" : authMode === "signin" ? "Sign in" : "Create account"} <ArrowRight size={16} />
                   </button>
                 </form>
-                <p className="signin-warning"><CircleHelp size={13} /> Admin and publisher access is assigned by the backend.</p>
+                <p className="signin-warning"><CircleHelp size={13} /> Admin and publisher access is assigned by a trusted backend.</p>
               </>
             )}
           </section>
