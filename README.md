@@ -1,6 +1,10 @@
 # Orbit
 
-Orbit is a responsive app storefront with an admin-only publishing panel, searchable catalog, app detail views, demo purchase flow, and personal library. The catalog starts empty; an admin uploads each package and sets its price.
+Orbit is a responsive app storefront with an admin-only publishing panel, searchable catalog, app detail views, demo purchase flow, and personal library. The catalog includes a curated set of demo listings; an admin can still upload a custom app package and set its price.
+
+## Admin panel
+
+Verified Firebase users with the `admin` custom claim and the configured admin email can open the **Admin panel**. It provides store metrics, app package publishing, publish/unpublish controls, app removal, and review moderation.
 
 ## Sign-in setup
 

@@ -103,6 +103,108 @@ function getUserAvatar(user: User): string {
 const categories = ["For you", "Apps", "Games", "Productivity", "Lifestyle", "Education"];
 const formatPrice = (price: number) => `$${price.toFixed(2)}`;
 
+const demoApps: AppItem[] = [
+  {
+    id: "morrow",
+    name: "Morrow",
+    maker: "Kindred Studio",
+    category: "Lifestyle",
+    price: 4.99,
+    rating: "4.9",
+    reviews: "284",
+    size: "18 MB",
+    icon: "m",
+    iconColor: "icon-morrow",
+    art: "art-morrow",
+    description: "A quiet daily planner for slowing down, making space, and keeping what matters close.",
+    badge: "EDITOR'S PICK",
+    tags: ["Mindful planning", "Offline ready", "No ads"],
+    published: true,
+  },
+  {
+    id: "folio",
+    name: "Folio",
+    maker: "Fieldwork",
+    category: "Productivity",
+    price: 6.49,
+    rating: "4.8",
+    reviews: "192",
+    size: "24 MB",
+    icon: "f",
+    iconColor: "icon-folio",
+    art: "art-folio",
+    description: "Collect your notes, links, and passing ideas in one calm, beautifully simple workspace.",
+    badge: "POPULAR",
+    tags: ["Notes", "Cloud sync", "Quick capture"],
+    published: true,
+  },
+  {
+    id: "small-worlds",
+    name: "Small Worlds",
+    maker: "Pollen Games",
+    category: "Games",
+    price: 3.99,
+    rating: "4.7",
+    reviews: "326",
+    size: "42 MB",
+    icon: "w",
+    iconColor: "icon-worlds",
+    art: "art-worlds",
+    description: "Build tiny places, meet gentle characters, and make a pocket-sized world of your own.",
+    badge: "NEW",
+    tags: ["Creative", "Single player", "Family friendly"],
+    published: true,
+  },
+  {
+    id: "tempo",
+    name: "Tempo",
+    maker: "Soft Signal",
+    category: "Productivity",
+    price: 2.99,
+    rating: "4.6",
+    reviews: "118",
+    size: "16 MB",
+    icon: "t",
+    iconColor: "icon-tempo",
+    art: "art-tempo",
+    description: "A focused timer that adapts to your natural rhythm and leaves room for real breaks.",
+    tags: ["Focus timer", "Custom sessions", "Calendar sync"],
+    published: true,
+  },
+  {
+    id: "wildnote",
+    name: "Wildnote",
+    maker: "Outside Society",
+    category: "Education",
+    price: 5.49,
+    rating: "4.8",
+    reviews: "207",
+    size: "31 MB",
+    icon: "n",
+    iconColor: "icon-wildnote",
+    art: "art-wildnote",
+    description: "Identify plants and animals, keep a nature journal, and notice the outdoors more closely.",
+    tags: ["Field guide", "Offline maps", "Photo journal"],
+    published: true,
+  },
+  {
+    id: "northstar",
+    name: "Northstar",
+    maker: "Common Hours",
+    category: "Lifestyle",
+    price: 4.49,
+    rating: "4.9",
+    reviews: "251",
+    size: "21 MB",
+    icon: "s",
+    iconColor: "icon-northstar",
+    art: "art-northstar",
+    description: "Set meaningful weekly intentions and turn small, steady steps into lasting routines.",
+    tags: ["Habit planning", "Gentle reminders", "Private"],
+    published: true,
+  },
+];
+
 function App() {
   const [activeCategory, setActiveCategory] = useState("For you");
   const [query, setQuery] = useState("");
@@ -133,7 +235,7 @@ function App() {
   const [authNotice, setAuthNotice] = useState("");
   const [authStatusError, setAuthStatusError] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
-  const [storeApps, setStoreApps] = useState<AppItem[]>([]);
+  const [storeApps, setStoreApps] = useState<AppItem[]>(demoApps);
   const [packagesByApp, setPackagesByApp] = useState<Record<string, File>>({});
   const [reviews, setReviews] = useState<Review[]>([]);
   const [reviewRating, setReviewRating] = useState(5);
@@ -615,7 +717,7 @@ function App() {
                   : <UserRound size={14} />}
                 <span>{currentUser.name || currentUser.email}</span>
               </button>
-              {currentUser.role === "admin" && <button className="admin-nav-button" onClick={() => { setManagementMessage(""); setManagementOpen(true); }}><Grid2X2 size={14} /> Publish apps</button>}
+              {currentUser.role === "admin" && <button className="admin-nav-button" onClick={() => { setManagementMessage(""); setManagementOpen(true); }}><Grid2X2 size={14} /> Admin panel</button>}
               <button className="signout-button" onClick={() => { void signOut(); }}><LogOut size={14} /> Sign out</button>
             </div>
           ) : (
@@ -632,14 +734,16 @@ function App() {
             <div>
               <p className="section-kicker">ORBIT STORE CONTROL</p>
               <h1>Admin publisher panel</h1>
-              <p>Only the designated admin account can upload and publish apps.</p>
+              <p>Manage catalog listings, app availability, and community reviews.</p>
             </div>
             <button className="admin-return-button" onClick={() => setManagementOpen(false)}><ArrowLeft size={15} /> Storefront</button>
           </header>
           <section className="admin-overview" aria-label="Store overview">
             <div><span>Published apps</span><strong>{storeApps.filter((item) => item.published).length}</strong></div>
+            <div><span>Unpublished apps</span><strong>{storeApps.filter((item) => !item.published).length}</strong></div>
             <div><span>App packages</span><strong>{Object.keys(packagesByApp).length}</strong></div>
             <div><span>Reviews</span><strong>{reviews.length}</strong></div>
+            <div><span>Demo purchases</span><strong>{Object.values(purchasesByUser).reduce((total, appIds) => total + appIds.length, 0)}</strong></div>
           </section>
           <div className="admin-workspace">
             <div className="admin-main-column">
